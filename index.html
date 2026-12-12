@@ -19,10 +19,11 @@
 <h2 style="margin:0 0 8px">Neural Pong</h2>
 <canvas id="c" width="800" height="500"></canvas>
 <div class="row">
-  <div>AI mastery: <span id="skillTxt">0%</span><div class="bar"><div id="skill"></div></div></div>
+  <div><span id="metricLbl">Clone fidelity</span>: <span id="skillTxt">0%</span><div class="bar"><div id="skill"></div></div></div>
   <div id="status">Press SPACE or tap Start</div>
   <div>Your speed: <b id="spdTxt"></b><br><input type="range" id="spd" min="3" max="24" step="1"></div>
   <button id="startBtn">Start</button>
+  <button id="modeBtn">Mode: Clone</button>
   <button id="reset">Reset AI memory</button>
 </div>
 <small>Move: W/S, ↑/↓ or mouse &nbsp;|&nbsp; SPACE: start/pause &nbsp;|&nbsp; [ / ]: slower / faster paddle</small>
@@ -93,7 +94,12 @@ const LS = 'neuralPongV2';
 const interceptor = new Net([5, 24, 24, 1]);
 // Net 2: Player model — learns where YOU will be standing when the ball arrives
 const styleNet = new Net([4, 16, 16, 1]);
+// Net 3: Clone — learns to reproduce YOUR paddle movement policy (mimic mode)
+const cloneNet = new Net([5, 20, 20, 1]);
 let hitsObserved = 0, styleSamples = 0, interceptSamples = 0;
+let cloneSamples = 0, cloneBuf = [];
+const CLONE_MIN = 600;
+let mode = localStorage.getItem('pongMode') || 'clone';
 
 function fold(y) { // reflect into [R, H-R]
   const lo = R, hi = H - R, span = hi - lo; let v = (y - lo) % (2 * span); if (v < 0) v += 2 * span;
@@ -113,6 +119,32 @@ function pretrain() {
     styleNet.train([ly, py, sp, 0], [py], 0.005);
   }
 }
+function cloneFeatures(bx, by, vx, vy, ownRight) {
+  // Side-agnostic "own paddle" view: where the ball will arrive at MY paddle,
+  // whether it is coming toward me, how far away it is, and how fast.
+  const plane = ownRight ? PLX - R : AIX + PW + R;
+  const toward = ownRight ? vx > 0 : vx < 0;
+  const land = toward ? landing(bx, by, vx, vy, plane) : H / 2;
+  const dist = Math.abs(plane - bx) / W;
+  const sp = Math.min(1, Math.hypot(vx, vy) / MAXS);
+  return [land / H, by / H, toward ? 1 : 0, dist, sp];
+}
+function pretrainClone() {
+  // Give the clone a competent starting prior: sit at the ball's arrival spot
+  // when it approaches, drift back to the centre when it leaves. Online
+  // imitation then bends this neutral player toward YOUR actual positioning.
+  for (let i = 0; i < 4500; i++) {
+    const bx = 40 + Math.random() * (W - 80);
+    const by = R + Math.random() * (H - 2 * R);
+    const sp = BASE + Math.random() * (MAXS - BASE);
+    const ang = (Math.random() * 2 - 1) * ANG;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const vx = dir * sp * Math.cos(ang), vy = sp * Math.sin(ang);
+    const f = cloneFeatures(bx, by, vx, vy, true);
+    const want = f[2] ? f[0] : 0.5; // normalized arrival y, or centre
+    cloneNet.train(f, [want], 0.004);
+  }
+}
 function estimate(bx, by, vx, vy) {
   const base = landing(bx, by, vx, vy, AIX + PW + R);
   return {base, y: Math.max(R, Math.min(H - R, base + interceptor.predict(feat1(bx, by, vx, vy))[0] * H))};
@@ -121,14 +153,25 @@ function feat1(bx, by, vx, vy) { return [bx / W, by / H, vx / MAXS, vy / MAXS, 0
 function loadMemory() {
   try {
     const o = JSON.parse(localStorage.getItem(LS) || 'null');
-    if (o && styleNet.load(o.style) && interceptor.load(o.inter)) { hitsObserved = o.hits; styleSamples = o.ss; interceptSamples = o.is; return true; }
+    if (!o) return false;
+    let ok = false;
+    if (o.style && styleNet.load(o.style)) ok = true;
+    if (o.inter && interceptor.load(o.inter)) ok = true;
+    if (o.clone && cloneNet.load(o.clone)) { cloneSamples = o.cs || 0; ok = true; }
+    if (o.hits != null) hitsObserved = o.hits;
+    if (o.ss != null) styleSamples = o.ss;
+    if (o.is != null) interceptSamples = o.is;
+    if (o.mode === 'beat' || o.mode === 'clone') mode = o.mode;
+    return ok;
   } catch (e) {}
   return false;
 }
 function saveMemory() {
-  try { localStorage.setItem(LS, JSON.stringify({style: styleNet.toJSON(), inter: interceptor.toJSON(), hits: hitsObserved, ss: styleSamples, is: interceptSamples})); } catch (e) {}
+  try { localStorage.setItem(LS, JSON.stringify({style: styleNet.toJSON(), inter: interceptor.toJSON(), clone: cloneNet.toJSON(), hits: hitsObserved, ss: styleSamples, is: interceptSamples, cs: cloneSamples, mode})); } catch (e) {}
 }
-if (!loadMemory()) pretrain();
+const haveMemory = loadMemory();
+if (!haveMemory) pretrain();
+if (!haveMemory || cloneSamples === 0) pretrainClone();
 
 // ===================== State =====================
 let ball, player, ai, score = {ai: 0, you: 0}, running = false, rally = 0;
@@ -160,7 +203,16 @@ function chooseAim(arrY) {
   }
   return best;
 }
+function cloneUpdate() {
+  // Ask the cloned policy where the player would move, then follow that target.
+  const f = cloneFeatures(ball.x, ball.y, ball.vx, ball.vy, false);
+  let target = cloneNet.predict(f)[0] * H;
+  target = Math.max(PH / 2, Math.min(H - PH / 2, target));
+  ai.y += Math.max(-PLAYER_V, Math.min(PLAYER_V, target - ai.y));
+  ai.y = Math.max(PH / 2, Math.min(H - PH / 2, ai.y));
+}
 function aiUpdate() {
+  if (mode === 'clone') { cloneUpdate(); return; }
   const sk = skill();
   let target = H / 2;
   if (ball.vx < 0) {
@@ -198,7 +250,17 @@ function learnArrival(actualY) {
   trainBuf = [];
 }
 function step() {
+  // Capture the player's view before their move, then learn the move they made.
+  const cloneFeatNow = cloneFeatures(ball.x, ball.y, ball.vx, ball.vy, true);
   playerUpdate(); aiUpdate();
+  cloneBuf.push([cloneFeatNow, player.y / H]);
+  if (cloneBuf.length > 4000) cloneBuf.shift();
+  for (let i = 0; i < 12; i++) {
+    const smp = cloneBuf[(Math.random() * cloneBuf.length) | 0];
+    cloneNet.train(smp[0], [smp[1]], 0.0015);
+  }
+  cloneSamples++;
+  if (cloneSamples % 120 === 0) saveMemory();
   const prevX = ball.x;
   ball.x += ball.vx; ball.y += ball.vy;
   if (ball.y < R) { ball.y = R; ball.vy *= -1; }
@@ -251,10 +313,17 @@ function draw() {
     ctx.fillText('Tap game or press SPACE to play', W / 2, H / 2);
   }
   const s = skill();
-  document.getElementById('skill').style.width = (s * 100) + '%';
-  document.getElementById('skillTxt').textContent = Math.round(s * 100) + '% (' + hitsObserved + ' of your returns studied)';
+  const clonePct = Math.min(1, cloneSamples / CLONE_MIN);
+  document.getElementById('metricLbl').textContent = mode === 'clone' ? 'Clone fidelity' : 'AI mastery';
+  const pct = mode === 'clone' ? clonePct : s;
+  document.getElementById('skill').style.width = (pct * 100) + '%';
+  document.getElementById('skillTxt').textContent = mode === 'clone'
+    ? Math.round(clonePct * 100) + '% (' + (cloneSamples >= CLONE_MIN ? 'clone ready' : cloneSamples + ' moves watched') + ')'
+    : Math.round(s * 100) + '% (' + hitsObserved + ' of your returns studied)';
   document.getElementById('status').textContent = !running ? 'Paused — press SPACE or tap Start' :
-    s < 0.35 ? 'AI is watching how you play…' : s < 1 ? 'AI is adapting to your style…' : 'AI has mastered you. Good luck.';
+    mode === 'clone'
+      ? (cloneSamples < CLONE_MIN ? 'AI is learning to move like you…' : 'You are playing your clone. Good luck.')
+      : (s < 0.35 ? 'AI is watching how you play…' : s < 1 ? 'AI is adapting to your style…' : 'AI has mastered you. Good luck.');
 }
 let last = 0, acc = 0;
 function loop(t) {
@@ -270,7 +339,7 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
 cv.addEventListener('mousemove', e => { const r = cv.getBoundingClientRect(); mouseY = (e.clientY - r.top) * H / r.height; });
 document.getElementById('reset').onclick = () => {
-  localStorage.removeItem(LS); location.reload();
+  localStorage.removeItem(LS); localStorage.removeItem('pongMode'); location.reload();
 };
 const spd = document.getElementById('spd'), spdTxt = document.getElementById('spdTxt');
 spd.value = PLAYER_V; spdTxt.textContent = PLAYER_V;
@@ -279,6 +348,10 @@ addEventListener('keydown', e => { if (e.key === '[' || e.key === ']') {
   PLAYER_V = Math.max(3, Math.min(24, PLAYER_V + (e.key === ']' ? 1 : -1))); spd.value = PLAYER_V; spdTxt.textContent = PLAYER_V; localStorage.setItem('pongPlayerV', PLAYER_V); } });
 function toggle() { running = !running; document.getElementById('startBtn').textContent = running ? 'Pause' : 'Start'; }
 document.getElementById('startBtn').onclick = e => { toggle(); e.target.blur(); };
+const modeBtn = document.getElementById('modeBtn');
+function syncModeBtn() { modeBtn.textContent = 'Mode: ' + (mode === 'clone' ? 'Clone' : 'Beat'); }
+syncModeBtn();
+modeBtn.onclick = () => { mode = mode === 'clone' ? 'beat' : 'clone'; localStorage.setItem('pongMode', mode); syncModeBtn(); modeBtn.blur(); };
 function touchY(e) { const r = cv.getBoundingClientRect(); const t = e.touches[0]; mouseY = (t.clientY - r.top) * H / r.height; }
 cv.addEventListener('touchstart', e => { e.preventDefault(); touchY(e); if (!running) toggle(); }, {passive: false});
 cv.addEventListener('touchmove', e => { e.preventDefault(); touchY(e); }, {passive: false});

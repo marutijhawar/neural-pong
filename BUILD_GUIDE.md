@@ -2,6 +2,13 @@
 
 This guide walks you through building **Neural Pong** completely on your own in a single `index.html` file—with **zero external libraries**. Every step ends with a **Test Checkpoint** so you can open the file in your browser and see your progress come alive piece by piece.
 
+> **Clone mode (new):** the shipped game now defaults to an imitation-learning AI. A third
+> net (`cloneNet`, `5 → 20 → 20 → 1`) is pretrained on a competent "return the ball" prior,
+> then continuously behavior-clones where *you* position your paddle. The AI side uses the
+> same side-agnostic features (`arrival y`, `ball y`, `approaching`, `distance`, `speed`), so
+> it can play your mirror image. Use the **Mode: Clone/Beat** button to switch between the
+> clone and the adversarial AI described in the rest of this guide.
+
 ---
 
 ## How the Whole Game Fits Together

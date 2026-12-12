@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.DS_Store
+
+# Generated training artifacts & personal profiles
+logs/*.csv
+logs/*.html
+models/*.pt
+models/profiles/
+experiments/results/*
