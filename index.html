@@ -5,13 +5,14 @@
 <title>Neural Pong</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  body{margin:0;background:#0b0f19;color:#d8e1f0;font-family:ui-monospace,Menlo,monospace;display:flex;flex-direction:column;align-items:center;padding:16px}
-  canvas{background:#05070d;border:2px solid #2a3550;border-radius:8px;max-width:100%}
-  .row{display:flex;gap:24px;margin-top:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b0f19;color:#d8e1f0;font-family:ui-monospace,Menlo,monospace;display:flex;flex-direction:column;align-items:center;padding:12px}
+  canvas{touch-action:none;height:auto;width:100%;max-width:800px;-webkit-user-select:none;user-select:none;background:#05070d;border:2px solid #2a3550;border-radius:8px}
+  .row{display:flex;gap:16px;margin-top:10px;align-items:center;flex-wrap:wrap;justify-content:center}
   .bar{width:200px;height:10px;background:#1b2338;border-radius:5px;overflow:hidden}
   .bar>div{height:100%;background:linear-gradient(90deg,#3b82f6,#22d3ee);width:0}
-  button{background:#1b2338;color:#d8e1f0;border:1px solid #2a3550;padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit}
-  small{opacity:.7}
+  button{background:#1b2338;color:#d8e1f0;border:1px solid #2a3550;padding:10px 16px;border-radius:6px;cursor:pointer;font:inherit}
+  small{opacity:.7;margin-top:8px;text-align:center}
 </style>
 </head>
 <body>
@@ -19,8 +20,9 @@
 <canvas id="c" width="800" height="500"></canvas>
 <div class="row">
   <div>AI mastery: <span id="skillTxt">0%</span><div class="bar"><div id="skill"></div></div></div>
-  <div id="status">Press SPACE to start</div>
+  <div id="status">Press SPACE or tap Start</div>
   <div>Your speed: <b id="spdTxt"></b><br><input type="range" id="spd" min="3" max="24" step="1"></div>
+  <button id="startBtn">Start</button>
   <button id="reset">Reset AI memory</button>
 </div>
 <small>Move: W/S, ↑/↓ or mouse &nbsp;|&nbsp; SPACE: start/pause &nbsp;|&nbsp; [ / ]: slower / faster paddle</small>
@@ -243,10 +245,15 @@ function draw() {
   ctx.fillText(score.ai, W / 2 - 60, 55); ctx.fillText(score.you, W / 2 + 60, 55);
   ctx.font = '12px ui-monospace,Menlo,monospace'; ctx.fillStyle = '#6b7da3';
   ctx.fillText('AI', AIX + 6, H - 10); ctx.fillText('YOU', PLX + 6 - 10, H - 10);
+  if (!running) {
+    ctx.fillStyle = 'rgba(5,7,13,0.55)'; ctx.fillRect(0, 0, W, H);
+    ctx.font = 'bold 24px ui-monospace,Menlo,monospace'; ctx.fillStyle = '#d8e1f0';
+    ctx.fillText('Tap game or press SPACE to play', W / 2, H / 2);
+  }
   const s = skill();
   document.getElementById('skill').style.width = (s * 100) + '%';
   document.getElementById('skillTxt').textContent = Math.round(s * 100) + '% (' + hitsObserved + ' of your returns studied)';
-  document.getElementById('status').textContent = !running ? 'Paused — press SPACE' :
+  document.getElementById('status').textContent = !running ? 'Paused — press SPACE or tap Start' :
     s < 0.35 ? 'AI is watching how you play…' : s < 1 ? 'AI is adapting to your style…' : 'AI has mastered you. Good luck.';
 }
 let last = 0, acc = 0;
@@ -257,7 +264,7 @@ function loop(t) {
 }
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase(); keys[k] = true;
-  if (k === ' ') { running = !running; e.preventDefault(); }
+  if (k === ' ') { toggle(); e.preventDefault(); }
   if (k.startsWith('arrow')) e.preventDefault();
 });
 addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
@@ -270,6 +277,12 @@ spd.value = PLAYER_V; spdTxt.textContent = PLAYER_V;
 spd.oninput = () => { PLAYER_V = +spd.value; spdTxt.textContent = PLAYER_V; localStorage.setItem('pongPlayerV', PLAYER_V); spd.blur(); };
 addEventListener('keydown', e => { if (e.key === '[' || e.key === ']') {
   PLAYER_V = Math.max(3, Math.min(24, PLAYER_V + (e.key === ']' ? 1 : -1))); spd.value = PLAYER_V; spdTxt.textContent = PLAYER_V; localStorage.setItem('pongPlayerV', PLAYER_V); } });
+function toggle() { running = !running; document.getElementById('startBtn').textContent = running ? 'Pause' : 'Start'; }
+document.getElementById('startBtn').onclick = e => { toggle(); e.target.blur(); };
+function touchY(e) { const r = cv.getBoundingClientRect(); const t = e.touches[0]; mouseY = (t.clientY - r.top) * H / r.height; }
+cv.addEventListener('touchstart', e => { e.preventDefault(); touchY(e); if (!running) toggle(); }, {passive: false});
+cv.addEventListener('touchmove', e => { e.preventDefault(); touchY(e); }, {passive: false});
+if ('ontouchstart' in window) document.querySelector('small').innerHTML = 'Touch &amp; drag on the game to move your paddle. Tap Start (or the game) to begin.';
 requestAnimationFrame(loop);
 </script>
 </body>
